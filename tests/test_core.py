@@ -166,3 +166,81 @@ def test_change_speaker_of_one_utterance(tmp_path, monkeypatch):
     assert c.put(f"/api/meetings/{other}/utterances/{uid}", json={"speaker": 0}).status_code == 404
     # PDF에도 바뀐 화자가 쓰임
     assert c.get(f"/api/meetings/{mid}/pdf").status_code == 200
+
+
+def test_split_and_merge_utterance(tmp_path, monkeypatch):
+    from meeting_summary.align import split_time
+
+    # 단어 시간이 있으면 그 단어의 시작 시각, 없으면 글자 비율
+    words = [(10.0, 10.8, " 배터리는"), (10.9, 11.5, " 멀쩡합니다."), (13.0, 13.6, " 그럼"), (13.7, 14.5, " 왜요?")]
+    assert split_time(10, 14.5, "배터리는 멀쩡합니다. 그럼 왜요?", 12, words) == 13.0
+    assert split_time(0, 10, "가나 다라", 3, []) == 5.0
+
+    monkeypatch.setenv("MS_DATA_DIR", str(tmp_path))
+    app = create_app(Settings(), start_worker=False)
+    c = TestClient(app)
+    db = app.state.db
+    mid = db.create_meeting("t", "x.m4a", None)
+    db.save_transcript(mid, [Utterance(10, 14.5, 0, "배터리는 멀쩡합니다. 그럼 왜요?", words), Utterance(15, 16, 1, "네")],
+                       ["화자 A", "화자 B"])
+    db.update_meeting(mid, status="done")
+    uid = c.get(f"/api/meetings/{mid}").json()["utterances"][0]["id"]
+    assert c.post(f"/api/meetings/{mid}/utterances/{uid}/split", json={"at": 3}).status_code == 400  # 단어 중간
+    assert c.post(f"/api/meetings/{mid}/utterances/{uid}/split", json={"at": 12}).json() == {"ok": True}
+    u = c.get(f"/api/meetings/{mid}").json()["utterances"]
+    assert [(x["text"], x["start_s"], x["end_s"], x["speaker"]) for x in u] == [
+        ("배터리는 멀쩡합니다.", 10, 13.0, 0), ("그럼 왜요?", 13.0, 14.5, 0), ("네", 15, 16, 1)]
+    # 나눈 뒤 다시 나누기에도 단어 시간이 남아 있음
+    assert c.post(f"/api/meetings/{mid}/utterances/{u[1]['id']}/split", json={"at": 3}).json() == {"ok": True}
+    assert c.get(f"/api/meetings/{mid}").json()["utterances"][2]["start_s"] == 13.7
+    # 합치기: 같은 화자만, 첫 발언은 불가
+    u = c.get(f"/api/meetings/{mid}").json()["utterances"]
+    assert c.post(f"/api/meetings/{mid}/utterances/{u[0]['id']}/merge").status_code == 400
+    assert c.post(f"/api/meetings/{mid}/utterances/{u[3]['id']}/merge").status_code == 400  # 화자 B
+    assert c.post(f"/api/meetings/{mid}/utterances/{u[2]['id']}/merge").json() == {"ok": True}
+    assert c.post(f"/api/meetings/{mid}/utterances/{u[1]['id']}/merge").json() == {"ok": True}
+    u = c.get(f"/api/meetings/{mid}").json()["utterances"]
+    assert [(x["text"], x["end_s"]) for x in u] == [("배터리는 멀쩡합니다. 그럼 왜요?", 14.5), ("네", 16)]
+
+
+def test_edit_text_and_insert_between(tmp_path, monkeypatch):
+    monkeypatch.setenv("MS_DATA_DIR", str(tmp_path))
+    app = create_app(Settings(), start_worker=False)
+    c = TestClient(app)
+    db = app.state.db
+    mid = _seed(db)  # A 0~3, B 3~6, C 6~9
+    u = c.get(f"/api/meetings/{mid}").json()["utterances"]
+    # 내용 고치기
+    assert c.put(f"/api/meetings/{mid}/utterances/{u[0]['id']}/text", json={"text": "  12월 말은  어떨까요? "}).json() == {"ok": True}
+    assert c.put(f"/api/meetings/{mid}/utterances/{u[0]['id']}/text", json={"text": "  "}).status_code == 400
+    # A와 B 사이에 B의 말, 그 사이에 또 새 화자 D의 말
+    assert c.post(f"/api/meetings/{mid}/utterances/{u[0]['id']}/insert", json={"speaker": 1, "text": "좋아요"}).json() == {"ok": True}
+    assert c.post(f"/api/meetings/{mid}/utterances/{u[0]['id']}/insert", json={"speaker": 3, "text": "저도요"}).json() == {"ok": True}
+    assert c.post(f"/api/meetings/{mid}/utterances/{u[0]['id']}/insert", json={"speaker": 9, "text": "x"}).status_code == 400
+    m = c.get(f"/api/meetings/{mid}").json()
+    assert [(x["speaker"], x["text"]) for x in m["utterances"]] == [
+        (0, "12월 말은 어떨까요?"), (3, "저도요"), (1, "좋아요"), (1, "숙소는 제가 알아볼게요."), (2, "좋아요.")]
+    assert m["speakers"][3]["name"] == "화자 D"
+    # 끼워 넣은 뒤에도 나누기·합치기 순서가 맞음
+    ids = [x["id"] for x in m["utterances"]]
+    assert c.post(f"/api/meetings/{mid}/utterances/{ids[3]}/merge").json() == {"ok": True}
+    assert [x["text"] for x in c.get(f"/api/meetings/{mid}").json()["utterances"]][2] == "좋아요 숙소는 제가 알아볼게요."
+    # 마지막 발언 아래에도 추가 가능
+    assert c.post(f"/api/meetings/{mid}/utterances/{ids[4]}/insert", json={"speaker": 0, "text": "끝"}).status_code == 200
+    assert c.get(f"/api/meetings/{mid}").json()["utterances"][-1]["text"] == "끝"
+
+
+def test_old_db_gets_order_column(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.db"
+    con = sqlite3.connect(path)
+    con.executescript(
+        "CREATE TABLE meetings (id INTEGER PRIMARY KEY, title TEXT, created_at TEXT, audio_path TEXT, num_speakers INTEGER,"
+        " status TEXT, progress REAL, duration_s REAL, error TEXT, summary_json TEXT, summary_error TEXT);"
+        "CREATE TABLE utterances (id INTEGER PRIMARY KEY, meeting_id INTEGER, start_s REAL, end_s REAL, speaker INTEGER, text TEXT);"
+        "INSERT INTO meetings VALUES (1,'t','2026-01-01','x',NULL,'done',1,9,NULL,NULL,NULL);"
+        "INSERT INTO utterances VALUES (1,1,5,6,0,'둘째'),(2,1,0,1,1,'첫째');"
+    )
+    con.commit(); con.close()
+    db = DB(path)
+    assert [u["text"] for u in db.utterances(1)] == ["첫째", "둘째"]

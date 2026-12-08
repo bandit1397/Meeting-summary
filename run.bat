@@ -12,8 +12,19 @@ if not exist .venv\Scripts\python.exe (
   .venv\Scripts\python -m pip install --prefer-binary -e . || goto :error
 )
 .venv\Scripts\python -c "import meeting_summary" 2>nul || .venv\Scripts\python -m pip install --prefer-binary -e . || goto :error
+netstat -ano | findstr /r /c:":8000 .*LISTENING" >nul && (
+  echo.
+  echo [!] The program is already running in another window ^(port 8000^).
+  echo     Close that other black window first, then run run.bat again.
+  echo.
+  pause
+  goto :eof
+)
 start "" http://localhost:8000
 .venv\Scripts\python -m meeting_summary %*
+echo.
+echo The program has stopped.
+pause
 goto :eof
 :error
 echo Setup failed.

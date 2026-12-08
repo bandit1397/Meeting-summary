@@ -41,6 +41,8 @@ async function api(path, opts = {}) {
   if (!r.ok) {
     let msg = r.statusText;
     try { msg = (await r.json()).detail || msg; } catch (_) {}
+    if (msg === "Not Found" && r.status === 404) // 화면만 새 버전이고 PC 프로그램은 예전 버전일 때
+      msg = "PC의 프로그램이 예전 버전입니다. 검은 창(run.bat)을 닫고 다시 실행한 뒤 새로고침하세요.";
     throw new Error(msg);
   }
   return r.json();
@@ -265,7 +267,7 @@ function renderLines() {
     return;
   }
   $("lines").replaceChildren(
-    el("div", { class: "muted small hint" }, "화자가 틀렸으면 동그라미(A·B·C)나 이름을 눌러 바꾸세요."),
+    el("div", { class: "muted small hint" }, "화자·내용이 틀렸거나 빠진 말이 있으면 동그라미(A·B·C)나 이름을 누르세요."),
     ...lines.map((u) => {
       const open = () => togglePicker(u, line);
       const line = el("div", { class: "line" },
@@ -279,30 +281,117 @@ function renderLines() {
     }));
 }
 
-// 발언 하나의 화자 바꾸기: 말풍선 아래에 화자 목록을 펼친다
+// 말풍선을 누르면 아래에 고치기 메뉴(화자 바꾸기 · 나누기 · 합치기)를 펼친다
+function closeTools() { document.querySelectorAll(".picker").forEach((x) => x.remove()); }
+
 function togglePicker(u, line) {
   const had = line.querySelector(".picker");
-  document.querySelectorAll(".picker").forEach((x) => x.remove());
+  closeTools();
   if (had) return;
   const next = current.speakers.length;
   const opt = (idx, label, extra) => el("button", {
     class: `pick${idx === u.speaker ? " on" : ""}`, onclick: () => moveLine(u, idx) }, extra, label);
-  const picker = el("div", { class: "picker", role: "group", "aria-label": "이 발언을 말한 사람" },
-    ...current.speakers.map((s) => opt(s.idx, s.name, chip(s.idx))),
-    next < 26 ? opt(next, "새 화자", el("span", { class: "chip new" }, "+")) : null);
+  const i = current.utterances.indexOf(u);
+  const prev = current.utterances[i - 1];
+  const picker = el("div", { class: "picker" },
+    el("div", { class: "muted small" }, "이 말을 한 사람"),
+    el("div", { class: "picks", role: "group", "aria-label": "이 발언을 말한 사람" },
+      ...current.speakers.map((s) => opt(s.idx, s.name, chip(s.idx))),
+      next < 26 ? opt(next, "새 화자", el("span", { class: "chip new" }, "+")) : null),
+    el("div", { class: "tools" },
+      el("button", { class: "secondary", onclick: () => startEdit(u, picker) }, "✏ 내용 고치기"),
+      el("button", { class: "secondary", onclick: () => startInsert(u, picker) }, "＋ 아래에 말 추가"),
+      u.text.includes(" ") ? el("button", { class: "secondary", onclick: () => startSplit(u, line, picker) }, "✂ 말풍선 나누기") : null,
+      prev && prev.speaker === u.speaker
+        ? el("button", { class: "secondary", onclick: () => mergeLine(u) }, "위 말풍선과 합치기") : null));
   line.querySelector(".line-main").append(picker);
 }
 
+// 내용 고치기
+function startEdit(u, picker) {
+  const box = el("textarea", { class: "edit-box", rows: "4", "aria-label": "발언 내용" });
+  box.value = u.text;
+  const save = async () => {
+    const text = box.value.trim();
+    if (!text) return alert("내용을 비울 수는 없습니다.");
+    if (text === u.text) return closeTools();
+    try { await edit(`/utterances/${u.id}/text`, { text }); } catch (e) { alert(`고치지 못했습니다: ${e.message}`); }
+  };
+  picker.replaceChildren(
+    el("div", { class: "muted small" }, "내용을 고친 뒤 저장을 누르세요"), box,
+    el("div", { class: "tools" },
+      el("button", { class: "primary small-btn", onclick: save }, "저장"),
+      el("button", { class: "secondary", onclick: closeTools }, "취소")));
+  box.focus();
+}
+
+// 아래에 말 추가: 이 말풍선과 다음 말풍선 사이에 새 발언을 끼워 넣는다
+function startInsert(u, picker) {
+  let who = null;
+  const next = current.speakers.length;
+  const box = el("textarea", { class: "edit-box", rows: "3", "aria-label": "추가할 말", placeholder: "추가할 말을 쓰세요" });
+  const picks = el("div", { class: "picks", role: "group", "aria-label": "말한 사람" });
+  const add = el("button", { class: "primary small-btn", disabled: "", onclick: save }, "추가");
+  const ready = () => (who != null && box.value.trim() ? add.removeAttribute("disabled") : add.setAttribute("disabled", ""));
+  const draw = () => picks.replaceChildren(
+    ...current.speakers.map((s) => el("button", { class: `pick${who === s.idx ? " on" : ""}`,
+      onclick: () => { who = s.idx; draw(); ready(); } }, chip(s.idx), s.name)),
+    next < 26 ? el("button", { class: `pick${who === next ? " on" : ""}`, onclick: () => { who = next; draw(); ready(); } },
+      el("span", { class: "chip new" }, "+"), "새 화자") : null);
+  async function save() {
+    try { await edit(`/utterances/${u.id}/insert`, { speaker: who, text: box.value.trim() }, "POST"); }
+    catch (e) { alert(`추가하지 못했습니다: ${e.message}`); }
+  }
+  box.addEventListener("input", ready);
+  draw();
+  picker.replaceChildren(
+    el("div", { class: "muted small" }, "이 말풍선 바로 아래에 넣을 말과 말한 사람을 고르세요"), picks, box,
+    el("div", { class: "tools" }, add, el("button", { class: "secondary", onclick: closeTools }, "취소")));
+}
+
+// 나누기: 새 말풍선이 시작될 단어를 누른 뒤 확인
+function startSplit(u, line, picker) {
+  const parts = u.text.split(" ");
+  let cut = null; // 새 말풍선이 시작될 단어 번호
+  const preview = el("div", { class: "split-words" });
+  const ok = el("button", { class: "primary small-btn", disabled: "", onclick: () => doSplit(u, cut) }, "여기서 나누기");
+  const draw = () => {
+    preview.replaceChildren(...parts.map((w, k) => {
+      const b = el("button", { class: `word${cut != null && k >= cut ? " second" : ""}${k === cut ? " cut" : ""}`,
+        onclick: () => { cut = k; ok.removeAttribute("disabled"); draw(); } }, w);
+      if (k === 0) b.disabled = true; // 첫 단어 앞에서는 나눌 수 없음
+      return b;
+    }));
+  };
+  draw();
+  picker.replaceChildren(
+    el("div", { class: "muted small" }, "새 말풍선이 시작될 단어를 누르세요"),
+    preview,
+    el("div", { class: "tools" }, ok, el("button", { class: "secondary", onclick: closeTools }, "취소")));
+}
+
+async function edit(path, body, method = "PUT") {
+  await api(`/api/meetings/${current.id}${path}`, {
+    method, headers: { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  current = await api(`/api/meetings/${current.id}`);
+  if (current.summary) edited.add(current.id);
+  showResult();
+}
+
+async function doSplit(u, cut) {
+  const at = u.text.split(" ").slice(0, cut).join(" ").length + 1; // 나눌 띄어쓰기 바로 뒤 글자 위치
+  try { await edit(`/utterances/${u.id}/split`, { at }, "POST"); } catch (e) { alert(`나누지 못했습니다: ${e.message}`); }
+}
+
+async function mergeLine(u) {
+  try { await edit(`/utterances/${u.id}/merge`, undefined, "POST"); } catch (e) { alert(`합치지 못했습니다: ${e.message}`); }
+}
+
 async function moveLine(u, idx) {
-  if (idx === u.speaker) { document.querySelectorAll(".picker").forEach((x) => x.remove()); return; }
-  try {
-    await api(`/api/meetings/${current.id}/utterances/${u.id}`, {
-      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ speaker: idx }),
-    });
-    current = await api(`/api/meetings/${current.id}`);
-    if (current.summary) edited.add(current.id);
-    showResult();
-  } catch (e) { alert(`화자를 바꾸지 못했습니다: ${e.message}`); }
+  if (idx === u.speaker) return closeTools();
+  try { await edit(`/utterances/${u.id}`, { speaker: idx }); } catch (e) { alert(`화자를 바꾸지 못했습니다: ${e.message}`); }
 }
 
 function sumCard(title, items) {
@@ -323,7 +412,7 @@ function renderSummary() {
   const item = (t) => el("div", { class: "sum-item" }, `· ${t}`);
   const none = (t) => el("div", { class: "sum-item muted" }, t);
   const stale = edited.has(current.id)
-    ? el("div", { class: "card notice" }, "발언의 화자를 고쳤습니다. 아래 '요약 다시 만들기'를 누르면 고친 내용으로 요약합니다.")
+    ? el("div", { class: "card notice" }, "녹취록을 고쳤습니다. 아래 '요약 다시 만들기'를 누르면 고친 내용으로 요약합니다.")
     : null;
   pane.replaceChildren(
     ...(stale ? [stale] : []),

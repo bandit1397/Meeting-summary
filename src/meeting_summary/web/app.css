@@ -84,7 +84,7 @@ button { cursor: pointer; }
 .line-name { font-size: 13px; font-weight: 700; border: 0; background: transparent; padding: 6px 4px 6px 0; margin: -6px 0; font-family: inherit; }
 .chip-btn { border: 0; background: transparent; padding: 0; border-radius: 50%; }
 .hint { padding: 0 2px; }
-.picker { display: flex; flex-wrap: wrap; gap: 6px; background: var(--card); border: 1px solid var(--field); border-radius: 12px; padding: 8px; }
+.picker { display: flex; flex-direction: column; gap: 8px; background: var(--card); border: 1px solid var(--field); border-radius: 12px; padding: 8px; }
 .pick { display: flex; align-items: center; gap: 6px; min-height: 44px; border: 1px solid var(--line); border-radius: 22px; background: var(--card); padding: 4px 12px 4px 6px; font-size: 14px; font-family: inherit; }
 .pick .chip { width: 28px; height: 28px; font-size: 12px; }
 .pick.on { border-color: var(--accent); background: var(--accent-bg); font-weight: 700; }
@@ -113,3 +113,14 @@ button { cursor: pointer; }
 .list .card-sub { padding: 10px 0 4px; }
 .check { display: flex; align-items: center; gap: 12px; min-height: 44px; font-size: 15px; }
 .check input { width: 20px; height: 20px; accent-color: var(--accent); }
+.picks, .tools { display: flex; flex-wrap: wrap; gap: 6px; }
+.tools .secondary { flex: 1; font-family: inherit; }
+.small-btn { height: 44px; flex: 1; font-size: 14px; width: auto; }
+.small-btn:disabled { opacity: .45; }
+.split-words { display: flex; flex-wrap: wrap; gap: 4px; font-size: 15px; line-height: 1.5; }
+.word { min-height: 36px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); padding: 4px 8px; font-size: 15px; font-family: inherit; color: var(--ink); }
+.word:disabled { border-color: transparent; }
+.word.second { background: var(--accent-bg); border-color: var(--accent-bg); }
+.word.cut { border-left: 3px solid var(--accent); }
+.edit-box { width: 100%; border: 1px solid var(--field); border-radius: 10px; padding: 10px 12px; font-size: 15px; line-height: 1.55; font-family: inherit; color: var(--ink); resize: vertical; }
+.edit-box:focus { outline: 2px solid var(--accent); outline-offset: -1px; }

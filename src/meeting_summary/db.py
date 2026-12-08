@@ -8,6 +8,8 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
+from .align import split_time
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meetings (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -28,7 +30,9 @@ CREATE TABLE IF NOT EXISTS utterances (
     start_s REAL NOT NULL,
     end_s REAL NOT NULL,
     speaker INTEGER NOT NULL,
-    text TEXT NOT NULL
+    text TEXT NOT NULL,
+    words TEXT,  -- [[시작, 끝, 단어], ...] JSON (말풍선 나누기용)
+    seq REAL     -- 화면에 보이는 순서 (나누기·끼워 넣기 때 사이 값)
 );
 CREATE TABLE IF NOT EXISTS speakers (
     meeting_id INTEGER NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
@@ -51,6 +55,17 @@ class DB:
         with self._lock:
             self._con.execute("PRAGMA foreign_keys = ON")
             self._con.executescript(SCHEMA)
+            cols = {r[1] for r in self._con.execute("PRAGMA table_info(utterances)")}
+            if "words" not in cols:  # 이전 버전 DB
+                self._con.execute("ALTER TABLE utterances ADD COLUMN words TEXT")
+            if "seq" not in cols:
+                self._con.execute("ALTER TABLE utterances ADD COLUMN seq REAL")
+                self._con.execute(
+                    "UPDATE utterances SET seq = (SELECT COUNT(*) FROM utterances u2"
+                    " WHERE u2.meeting_id = utterances.meeting_id AND"
+                    " (u2.start_s < utterances.start_s OR (u2.start_s = utterances.start_s AND u2.id < utterances.id)))"
+                )
+            self._con.commit()
 
     def _q(self, sql: str, args: tuple = ()) -> list[dict]:
         with self._lock:
@@ -100,8 +115,8 @@ class DB:
             self._con.execute("DELETE FROM utterances WHERE meeting_id = ?", (mid,))
             self._con.execute("DELETE FROM speakers WHERE meeting_id = ?", (mid,))
             self._con.executemany(
-                "INSERT INTO utterances (meeting_id, start_s, end_s, speaker, text) VALUES (?, ?, ?, ?, ?)",
-                [(mid, u.start, u.end, u.speaker, u.text) for u in utterances],
+                "INSERT INTO utterances (meeting_id, start_s, end_s, speaker, text, words, seq) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [(mid, u.start, u.end, u.speaker, u.text, _words_json(u), i) for i, u in enumerate(utterances)],
             )
             self._con.executemany(
                 "INSERT INTO speakers (meeting_id, idx, name) VALUES (?, ?, ?)",
@@ -111,23 +126,125 @@ class DB:
 
     def utterances(self, mid: int) -> list[dict]:
         return self._q(
-            "SELECT id, start_s, end_s, speaker, text FROM utterances WHERE meeting_id = ? ORDER BY start_s, id", (mid,)
+            "SELECT id, start_s, end_s, speaker, text FROM utterances WHERE meeting_id = ? ORDER BY seq, id", (mid,)
+        )
+
+    # 녹취록 고치기 (호출하는 쪽에서 self._lock을 잡는다)
+    def _rows(self, mid: int) -> list[sqlite3.Row]:
+        return self._con.execute(
+            "SELECT * FROM utterances WHERE meeting_id = ? ORDER BY seq, id", (mid,)
+        ).fetchall()
+
+    @staticmethod
+    def _find(rows, uid: int) -> int | None:
+        return next((i for i, r in enumerate(rows) if r["id"] == uid), None)
+
+    @staticmethod
+    def _seq_after(rows, pos: int) -> float:
+        """rows[pos] 바로 뒤에 들어갈 순서 값."""
+        cur = rows[pos]["seq"]
+        return (cur + rows[pos + 1]["seq"]) / 2 if pos + 1 < len(rows) else cur + 1
+
+    def _ensure_speaker(self, mid: int, speaker: int, new_name: str) -> bool:
+        """speaker가 기존 화자이면 그대로, 화자 수와 같으면 새 화자를 추가한다."""
+        count = self._con.execute("SELECT COUNT(*) FROM speakers WHERE meeting_id = ?", (mid,)).fetchone()[0]
+        if not 0 <= speaker <= count:
+            return False
+        if speaker == count:
+            self._con.execute("INSERT INTO speakers (meeting_id, idx, name) VALUES (?, ?, ?)", (mid, speaker, new_name))
+        return True
+
+    def _insert(self, mid: int, start: float, end: float, speaker: int, text: str, words, seq: float) -> None:
+        self._con.execute(
+            "INSERT INTO utterances (meeting_id, start_s, end_s, speaker, text, words, seq) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (mid, start, end, speaker, text, words, seq),
         )
 
     def set_utterance_speaker(self, mid: int, uid: int, speaker: int, new_name: str) -> bool:
         """발언 하나의 화자를 바꾼다. speaker가 기존 화자 수와 같으면 새 화자(new_name)를 추가한다."""
         with self._lock:
-            row = self._con.execute(
-                "SELECT 1 FROM utterances WHERE id = ? AND meeting_id = ?", (uid, mid)
-            ).fetchone()
-            count = self._con.execute("SELECT COUNT(*) FROM speakers WHERE meeting_id = ?", (mid,)).fetchone()[0]
-            if not row or not 0 <= speaker <= count:
+            if self._find(self._rows(mid), uid) is None or not self._ensure_speaker(mid, speaker, new_name):
                 return False
-            if speaker == count:
-                self._con.execute(
-                    "INSERT INTO speakers (meeting_id, idx, name) VALUES (?, ?, ?)", (mid, speaker, new_name)
-                )
             self._con.execute("UPDATE utterances SET speaker = ? WHERE id = ?", (speaker, uid))
+            self._con.commit()
+            return True
+
+    def set_utterance_text(self, mid: int, uid: int, text: str) -> bool:
+        """발언 내용을 고친다. 글자가 바뀌면 단어 시간은 더 맞지 않으므로 버린다."""
+        text = " ".join(text.split())
+        with self._lock:
+            rows = self._rows(mid)
+            pos = self._find(rows, uid)
+            if pos is None or not text:
+                return False
+            row = rows[pos]
+            same = text.replace(" ", "") == row["text"].replace(" ", "")
+            self._con.execute(
+                "UPDATE utterances SET text = ?, words = ? WHERE id = ?", (text, row["words"] if same else None, uid)
+            )
+            self._con.commit()
+            return True
+
+    def insert_after(self, mid: int, uid: int, speaker: int, text: str, new_name: str) -> bool:
+        """발언 uid 바로 아래에 새 발언을 끼워 넣는다 (녹음에서 빠진 말 등)."""
+        text = " ".join(text.split())
+        with self._lock:
+            rows = self._rows(mid)
+            pos = self._find(rows, uid)
+            if pos is None or not text or not self._ensure_speaker(mid, speaker, new_name):
+                return False
+            cur = rows[pos]
+            nxt = rows[pos + 1]["start_s"] if pos + 1 < len(rows) else cur["end_s"]
+            start = min(cur["end_s"], max(nxt, cur["start_s"]))
+            self._insert(mid, start, max(start, nxt), speaker, text, None, self._seq_after(rows, pos))
+            self._con.commit()
+            return True
+
+    def split_utterance(self, mid: int, uid: int, at: int) -> bool:
+        """발언 하나를 text의 at번째 글자(띄어쓰기 자리)에서 둘로 나눈다. 둘 다 같은 화자로 시작한다."""
+        with self._lock:
+            rows = self._rows(mid)
+            pos = self._find(rows, uid)
+            if pos is None:
+                return False
+            row = rows[pos]
+            text = row["text"]
+            first, second = text[:at].strip(), text[at:].strip()
+            if not (0 < at < len(text)) or not first or not second or text[at - 1] != " " and text[at] != " ":
+                return False
+            words = json.loads(row["words"]) if row["words"] else []
+            t = split_time(row["start_s"], row["end_s"], text, at, words)
+            n = len(first.replace(" ", ""))
+            w1, w2, seen = [], [], 0
+            for w in words:
+                (w1 if seen < n else w2).append(w)
+                seen += len(w[2].replace(" ", ""))
+            self._con.execute(
+                "UPDATE utterances SET end_s = ?, text = ?, words = ? WHERE id = ?",
+                (t, first, json.dumps(w1, ensure_ascii=False) if words else None, uid),
+            )
+            self._insert(mid, t, row["end_s"], row["speaker"], second,
+                         json.dumps(w2, ensure_ascii=False) if words else None, self._seq_after(rows, pos))
+            self._con.commit()
+            return True
+
+    def merge_with_previous(self, mid: int, uid: int) -> bool:
+        """발언을 바로 앞 발언에 합친다 (같은 화자일 때만)."""
+        with self._lock:
+            rows = self._rows(mid)
+            pos = self._find(rows, uid)
+            if not pos:  # 없거나 첫 발언
+                return False
+            prev, cur = rows[pos - 1], rows[pos]
+            if prev["speaker"] != cur["speaker"]:
+                return False
+            words = json.loads(prev["words"]) + json.loads(cur["words"]) if prev["words"] and cur["words"] else None
+            self._con.execute(
+                "UPDATE utterances SET end_s = ?, text = ?, words = ? WHERE id = ?",
+                (max(prev["end_s"], cur["end_s"]), f"{prev['text']} {cur['text']}",
+                 json.dumps(words, ensure_ascii=False) if words is not None else None, prev["id"]),
+            )
+            self._con.execute("DELETE FROM utterances WHERE id = ?", (uid,))
             self._con.commit()
             return True
 
@@ -158,6 +275,11 @@ class DB:
     def summary(self, mid: int) -> dict | None:
         m = self.get_meeting(mid)
         return json.loads(m["summary_json"]) if m and m["summary_json"] else None
+
+
+def _words_json(u) -> str | None:
+    words = getattr(u, "words", None)
+    return json.dumps([list(w) for w in words], ensure_ascii=False) if words else None
 
 
 def replace_name(obj, old: str, new: str):

@@ -31,6 +31,19 @@ class SetSpeaker(BaseModel):
     speaker: int
 
 
+class EditText(BaseModel):
+    text: str
+
+
+class Insert(BaseModel):
+    speaker: int
+    text: str
+
+
+class Split(BaseModel):
+    at: int  # 나눌 글자 위치 (띄어쓰기 자리)
+
+
 def safe_filename(text: str) -> str:
     return re.sub(r'[\\/:*?"<>|\s]+', "_", text).strip("_") or "회의"
 
@@ -123,13 +136,45 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
 
     @app.put("/api/meetings/{mid}/utterances/{uid}")
     def set_speaker(mid: int, uid: int, body: SetSpeaker):
-        m = meeting_or_404(mid)
-        if m["status"] != "done":
-            raise HTTPException(409, "회의록이 완성된 뒤에 고칠 수 있습니다")
+        editable(mid)
         if body.speaker >= 26:
             raise HTTPException(400, "화자는 26명까지입니다")
         if not db.set_utterance_speaker(mid, uid, body.speaker, default_name(body.speaker)):
             raise HTTPException(404, "발언이나 화자를 찾을 수 없습니다")
+        return {"ok": True}
+
+    def editable(mid: int) -> None:
+        if meeting_or_404(mid)["status"] != "done":
+            raise HTTPException(409, "회의록이 완성된 뒤에 고칠 수 있습니다")
+
+    @app.put("/api/meetings/{mid}/utterances/{uid}/text")
+    def edit_text(mid: int, uid: int, body: EditText):
+        editable(mid)
+        if not db.set_utterance_text(mid, uid, body.text[:5000]):
+            raise HTTPException(400, "내용이 비어 있거나 발언을 찾을 수 없습니다")
+        return {"ok": True}
+
+    @app.post("/api/meetings/{mid}/utterances/{uid}/insert")
+    def insert(mid: int, uid: int, body: Insert):
+        editable(mid)
+        if body.speaker >= 26:
+            raise HTTPException(400, "화자는 26명까지입니다")
+        if not db.insert_after(mid, uid, body.speaker, body.text[:5000], default_name(body.speaker)):
+            raise HTTPException(400, "내용이 비어 있거나 발언·화자를 찾을 수 없습니다")
+        return {"ok": True}
+
+    @app.post("/api/meetings/{mid}/utterances/{uid}/split")
+    def split(mid: int, uid: int, body: Split):
+        editable(mid)
+        if not db.split_utterance(mid, uid, body.at):
+            raise HTTPException(400, "이 자리에서는 나눌 수 없습니다")
+        return {"ok": True}
+
+    @app.post("/api/meetings/{mid}/utterances/{uid}/merge")
+    def merge(mid: int, uid: int):
+        editable(mid)
+        if not db.merge_with_previous(mid, uid):
+            raise HTTPException(400, "바로 위 말풍선과 화자가 같을 때만 합칠 수 있습니다")
         return {"ok": True}
 
     @app.post("/api/meetings/{mid}/summarize")
