@@ -1,76 +1,103 @@
-"""화자 구분 (sherpa-onnx: pyannote segmentation 3.0 + 화자 임베딩). CPU, PyTorch·토큰 불필요."""
+"""화자 구분: 음성 인식이 찾은 발언(문장) 단위로 목소리 특징(임베딩)을 뽑아 비슷한 목소리끼리 묶는다.
+
+예전 방식(pyannote 분할 + 자동 묶기)은 짧은 발언 사이에 긴 침묵이 있는 녹음에서
+한 사람을 여러 명으로 나누거나(자동) 여러 사람을 한 명으로 합치는(인원 지정) 문제가 있었다.
+발언 단위로 묶으면 문장 중간에서 화자가 바뀌는 일이 없고, 인원 수를 정확히 맞출 수 있다.
+CPU, PyTorch·토큰 불필요 (sherpa-onnx 화자 임베딩 모델).
+"""
 
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
+from .stt import SAMPLE_RATE, Segment
 
-@dataclass
-class Turn:
-    start: float
-    end: float
-    speaker: int  # 0, 1, 2 … 처음 말한 순서
+MIN_EMBED_S = 1.0  # 이보다 짧은 발언은 목소리 특징이 불안정 → 묶은 뒤 가장 비슷한 화자에 붙임
+PAD_S = 0.15  # 발언 앞뒤로 조금 더 잘라서 목소리를 충분히 담는다
 
 
 class Diarizer:
-    def __init__(self, segmentation_model: Path, embedding_model: Path, threshold: float = 0.5):
+    def __init__(self, embedding_model: Path, threshold: float = 0.4):
         import sherpa_onnx
 
-        missing = [str(p) for p in (segmentation_model, embedding_model) if not Path(p).exists()]
-        if missing:
-            raise FileNotFoundError("화자 구분 모델이 없습니다: " + ", ".join(missing))
-        self._so = sherpa_onnx
-        self._seg = str(segmentation_model)
-        self._emb = str(embedding_model)
-        self.threshold = threshold
-        self._threads = max(1, os.cpu_count() or 2)
-
-    def diarize(self, audio: np.ndarray, num_speakers: int | None = None) -> list[Turn]:
-        so = self._so
-        config = so.OfflineSpeakerDiarizationConfig(
-            segmentation=so.OfflineSpeakerSegmentationModelConfig(
-                pyannote=so.OfflineSpeakerSegmentationPyannoteModelConfig(model=self._seg),
-                num_threads=self._threads,
-            ),
-            embedding=so.SpeakerEmbeddingExtractorConfig(model=self._emb, num_threads=self._threads),
-            clustering=so.FastClusteringConfig(
-                num_clusters=num_speakers if num_speakers else -1,
-                threshold=self.threshold,
-            ),
-            min_duration_on=0.3,
-            min_duration_off=0.5,
+        if not Path(embedding_model).exists():
+            raise FileNotFoundError(f"화자 구분 모델이 없습니다: {embedding_model}")
+        self._ex = sherpa_onnx.SpeakerEmbeddingExtractor(
+            sherpa_onnx.SpeakerEmbeddingExtractorConfig(
+                model=str(embedding_model), num_threads=max(1, os.cpu_count() or 2)
+            )
         )
-        if not config.validate():
-            raise RuntimeError("화자 구분 설정 오류")
-        result = so.OfflineSpeakerDiarization(config).process(np.asarray(audio, dtype=np.float32))
-        turns = [(r.start, r.end, r.speaker) for r in result.sort_by_start_time()]
-        if not num_speakers:
-            turns = drop_minor_speakers(turns)
-        return relabel(turns)
+        self.threshold = threshold  # 자동 감지에서 '같은 사람'으로 볼 최소 유사도
+
+    def embed(self, audio: np.ndarray, start: float, end: float) -> np.ndarray:
+        a = int(max(0.0, start - PAD_S) * SAMPLE_RATE)
+        b = int(min(len(audio) / SAMPLE_RATE, end + PAD_S) * SAMPLE_RATE)
+        st = self._ex.create_stream()
+        st.accept_waveform(SAMPLE_RATE, np.ascontiguousarray(audio[a:b], dtype=np.float32))
+        st.input_finished()
+        v = np.asarray(self._ex.compute(st), dtype=np.float32)
+        return v / (np.linalg.norm(v) or 1.0)
+
+    def diarize(self, audio: np.ndarray, segments: list[Segment], num_speakers: int | None = None) -> list[int]:
+        """segments마다 화자 번호(0, 1, 2 … 처음 말한 순서)를 돌려준다."""
+        if not segments:
+            return []
+        emb = np.stack([self.embed(audio, s.start, s.end) for s in segments])
+        long_idx = [i for i, s in enumerate(segments) if s.end - s.start >= MIN_EMBED_S] or list(range(len(segments)))
+        labels_long = cluster(emb[long_idx], num_speakers, self.threshold)
+
+        # 화자별 평균 목소리 → 짧은 발언은 가장 비슷한 화자에게
+        k = max(labels_long) + 1
+        centroids = np.stack([emb[[long_idx[j] for j, l in enumerate(labels_long) if l == c]].mean(0) for c in range(k)])
+        labels = [0] * len(segments)
+        for j, i in enumerate(long_idx):
+            labels[i] = labels_long[j]
+        long_set = set(long_idx)
+        for i in range(len(segments)):
+            if i not in long_set:
+                labels[i] = int(np.argmax(centroids @ emb[i]))
+        return first_appearance_order(labels)
 
 
-def drop_minor_speakers(turns: list[tuple[float, float, int]], min_total: float = 2.0) -> list[tuple[float, float, int]]:
-    """자동 감지에서 짧은 잡음이 가짜 화자가 되는 경우, 그 구간을 이웃 화자에게 넘긴다."""
-    totals: dict[int, float] = {}
-    for s, e, spk in turns:
-        totals[spk] = totals.get(spk, 0.0) + (e - s)
-    minor = {spk for spk, t in totals.items() if t < min_total}
-    if not minor or len(minor) == len(totals):
-        return turns
-    out = list(turns)
-    for i, (s, e, spk) in enumerate(out):
-        if spk in minor:
-            prev = next((out[j][2] for j in range(i - 1, -1, -1) if out[j][2] not in minor), None)
-            nxt = next((out[j][2] for j in range(i + 1, len(out)) if out[j][2] not in minor), None)
-            out[i] = (s, e, prev if prev is not None else nxt)
-    return out
+def cluster(emb: np.ndarray, num_speakers: int | None, threshold: float) -> list[int]:
+    """평균 연결 군집화(코사인 유사도). 인원을 알면 그 수까지, 모르면 유사도가 threshold 밑으로 떨어질 때까지 합친다."""
+    n = len(emb)
+    if n == 0:
+        return []
+    target = min(num_speakers, n) if num_speakers else 1
+    sim = emb @ emb.T
+    clusters: list[list[int]] = [[i] for i in range(n)]
+    # 군집 사이 평균 유사도 = 합계 / (크기 곱). 합계 행렬을 갱신해 O(n^2)씩 처리
+    total = sim.copy()
+    size = np.ones(n)
+    alive = list(range(n))
+    while len(alive) > target:
+        best, pair = -2.0, None
+        for x in range(len(alive)):
+            a = alive[x]
+            for y in range(x + 1, len(alive)):
+                b = alive[y]
+                s = total[a, b] / (size[a] * size[b])
+                if s > best:
+                    best, pair = s, (a, b)
+        if not num_speakers and best < threshold:
+            break
+        a, b = pair
+        total[a, :] += total[b, :]
+        total[:, a] += total[:, b]
+        size[a] += size[b]
+        clusters[a] += clusters[b]
+        alive.remove(b)
+    labels = [0] * n
+    for c, a in enumerate(alive):
+        for i in clusters[a]:
+            labels[i] = c
+    return labels
 
 
-def relabel(turns: list[tuple[float, float, int]]) -> list[Turn]:
-    """처음 말한 순서대로 0, 1, 2 … 로 번호를 다시 매긴다."""
+def first_appearance_order(labels: list[int]) -> list[int]:
     ids: dict[int, int] = {}
-    return [Turn(s, e, ids.setdefault(spk, len(ids))) for s, e, spk in turns]
+    return [ids.setdefault(l, len(ids)) for l in labels]

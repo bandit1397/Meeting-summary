@@ -34,18 +34,20 @@ SCHEMA = {
 
 RULES = """작성 규칙:
 - 반드시 한국어로, 녹취록에 있는 내용만 쓴다. 없는 내용을 지어내지 않는다.
-- 사람은 녹취록 줄 앞에 적힌 화자 이름 그대로 부른다 (예: "화자 B", "김 팀장").
-- summary: 회의 전체를 한 문장씩 3개로 요약한다. 무엇을 논의했고, 무엇을 정했고, 누가 무엇을 맡았는지.
-- decisions: 회의에서 정해지거나 합의된 사항을 빠짐없이 하나씩 쓴다 (날짜, 장소, 금액, 방법 등).
+- 녹취록 각 줄은 "[시간] 말한 사람: 한 말" 형식이다. 말한 사람은 콜론(:) 앞의 화자 이름이다.
+  한 말 속에서 부르는 이름(예: "강실장, …")은 말한 사람이 아니라 듣는 사람이다. 둘을 혼동하지 않는다.
+- 사람은 콜론 앞에 적힌 화자 이름 그대로 부른다 (예: "화자 B", "김 팀장").
+- summary: 대화 전체를 한 문장씩 최대 3개로 요약한다. 무엇을 이야기했고, 무엇을 정했고, 누가 무엇을 맡았는지.
+- decisions: 대화에서 정해지거나 합의된 사항을 빠짐없이 하나씩 쓴다 (날짜, 장소, 금액, 방법 등).
   누군가 제안하고 반대 없이 받아들여졌으면 결정으로 본다.
 - todos: "제가 ~하겠습니다", "~해 주세요"처럼 누군가 맡은 일을 빠짐없이 하나씩 쓴다.
   owner = 그 일을 맡은 사람의 화자 이름, due = 말한 기한 그대로 (예: "이번 주 금요일"), 기한을 말하지 않았으면 "".
-- 해당하는 내용이 정말 없을 때만 빈 목록으로 둔다.
+- 해당하는 내용이 없으면 빈 목록 []으로 둔다. "없음", "해당 없음" 같은 항목을 만들지 않는다.
 
-출력 예시 (형식만 참고, 내용은 녹취록에서):
-{"summary": ["...을 논의했다.", "...로 정했다.", "...은 화자 A가 맡는다."],
- "decisions": ["일정: ...", "예산: ..."],
- "todos": [{"task": "자료 정리", "owner": "화자 A", "due": "다음 주 월요일"}]}"""
+출력 형식:
+{"summary": ["문장", "문장", "문장"],
+ "decisions": ["정한 내용", ...],
+ "todos": [{"task": "할 일", "owner": "화자 이름", "due": "기한 또는 빈 문자열"}, ...]}"""
 
 MAP_PROMPT = """다음은 회의 녹취록의 일부다. 이 부분에서 나온 핵심 내용, 결정 사항, 할 일을 JSON으로 정리하라.
 {rules}
@@ -93,13 +95,21 @@ def chunk_lines(lines: list[str], max_chars: int) -> list[str]:
     return chunks
 
 
+_NONE = re.compile(r"^(.*:\s*)?(없음|없다|없|해당\s*없음|n/?a|-|\.\.\.)\.?$", re.I)
+
+
+def _real(s) -> bool:
+    """빈 값이나 '없음', '일정: 없' 같은 자리 채움 항목이 아닌지."""
+    return isinstance(s, str) and bool(s.strip()) and not _NONE.match(s.strip())
+
+
 def clean(data: dict) -> dict:
-    """모델 출력의 모양을 보정한다 (빈 값 제거, 3줄 제한)."""
+    """모델 출력의 모양을 보정한다 (빈 값·'없음' 항목 제거, 3줄 제한)."""
     out = empty_summary()
-    out["summary"] = [s.strip() for s in data.get("summary", []) if isinstance(s, str) and s.strip()][:3]
-    out["decisions"] = [s.strip() for s in data.get("decisions", []) if isinstance(s, str) and s.strip()]
+    out["summary"] = [s.strip() for s in data.get("summary", []) if _real(s)][:3]
+    out["decisions"] = [s.strip() for s in data.get("decisions", []) if _real(s)]
     for t in data.get("todos", []):
-        if isinstance(t, dict) and str(t.get("task", "")).strip():
+        if isinstance(t, dict) and _real(str(t.get("task", ""))):
             out["todos"].append(
                 {k: str(t.get(k, "") or "").strip() for k in ("task", "owner", "due")}
             )
@@ -131,7 +141,10 @@ class Summarizer:
         except (urllib.error.URLError, OSError):
             pass
 
-    def _ask(self, prompt: str) -> dict:
+    def _generate(self, prompt: str, cpu_only: bool) -> str:
+        options = {"temperature": 0.2, "num_ctx": 8192}
+        if cpu_only:
+            options["num_gpu"] = 0
         body = json.dumps(
             {
                 "model": self.model,
@@ -140,13 +153,24 @@ class Summarizer:
                 "think": False,
                 "format": SCHEMA,
                 "keep_alive": "30s",  # 조각 사이에는 유지, 끝나면 곧 메모리에서 내림 (8GB RAM)
-                "options": {"temperature": 0.2, "num_ctx": 8192},
+                "options": options,
             }
         ).encode()
         req = urllib.request.Request(f"{self.url}/api/generate", data=body, headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            return json.loads(r.read())["response"]
+
+    def _ask(self, prompt: str) -> dict:
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
-                text = json.loads(r.read())["response"]
+            text = self._generate(prompt, cpu_only=False)
+        except urllib.error.HTTPError as e:
+            # 그래픽카드 준비 실패(메모리 부족 등)로 Ollama가 500을 돌려주는 경우가 있다 → CPU로 다시
+            if e.code != 500:
+                raise SummaryUnavailable(str(e)) from e
+            try:
+                text = self._generate(prompt, cpu_only=True)
+            except (urllib.error.URLError, OSError) as e2:
+                raise SummaryUnavailable(str(e2)) from e2
         except (urllib.error.URLError, OSError) as e:
             raise SummaryUnavailable(str(e)) from e
         text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()

@@ -2,22 +2,48 @@ import json
 
 from fastapi.testclient import TestClient
 
-from meeting_summary.align import Utterance, assign_speakers, default_name, fmt_duration, fmt_time
+import numpy as np
+
+from meeting_summary.align import (
+    Utterance,
+    assign_speakers,
+    default_name,
+    fmt_duration,
+    fmt_time,
+    split_at_pauses,
+)
 from meeting_summary.config import Settings
 from meeting_summary.db import DB
-from meeting_summary.diarize import Turn, drop_minor_speakers, relabel
+from meeting_summary.diarize import cluster, first_appearance_order
 from meeting_summary.pdf import build_pdf
 from meeting_summary.server import create_app
 from meeting_summary.stt import Segment, Word
 from meeting_summary.summarize import chunk_lines, clean
 
 
-def test_assign_speakers_splits_on_speaker_change_and_merges():
+def test_split_at_pauses_and_assign():
     seg = Segment(0, 4, "안녕하세요 반갑습니다", [Word(0, 1, " 안녕하세요"), Word(2, 3, " 반갑습니다")])
     seg2 = Segment(3.2, 4, "네", [Word(3.2, 4, " 네")])
-    turns = [Turn(0, 1.5, 0), Turn(1.5, 3.1, 1), Turn(3.1, 5, 1)]
-    out = assign_speakers([seg, seg2], turns)
+    units = split_at_pauses([seg, seg2])
+    assert [u.text for u in units] == ["안녕하세요", "반갑습니다", "네"]
+    out = assign_speakers(units, [0, 1, 1])
     assert [(u.speaker, u.text) for u in out] == [(0, "안녕하세요"), (1, "반갑습니다 네")]
+
+
+def _voices():
+    rng = np.random.default_rng(0)
+    centers = rng.normal(size=(3, 64))
+    labels = [0, 1, 0, 2, 1, 2, 0, 2]
+    emb = np.stack([centers[l] + 0.35 * rng.normal(size=64) for l in labels])
+    return emb / np.linalg.norm(emb, axis=1, keepdims=True), labels
+
+
+def test_cluster_with_known_and_auto_count():
+    emb, truth = _voices()
+    assert first_appearance_order(cluster(emb, 3, 0.4)) == truth
+    assert first_appearance_order(cluster(emb, None, 0.4)) == truth  # 자동 감지도 3명
+    assert len(set(cluster(emb, 2, 0.4))) == 2
+    assert cluster(emb[:1], 3, 0.4) == [0]
 
 
 def test_long_monologue_is_split():
@@ -29,13 +55,6 @@ def test_long_monologue_is_split():
 def test_no_turns_means_single_speaker():
     out = assign_speakers([Segment(0, 1, "하나")], [])
     assert out[0].speaker == 0
-
-
-def test_relabel_and_minor_speakers():
-    turns = [(0, 5, 7), (5, 5.5, 3), (5.5, 10, 2)]
-    fixed = drop_minor_speakers(turns)
-    assert {s for _, _, s in fixed} == {7, 2}
-    assert [t.speaker for t in relabel(fixed)] == [0, 0, 1]
 
 
 def test_stt_falls_back_to_cpu_when_gpu_fails(monkeypatch):
@@ -65,6 +84,8 @@ def test_summary_helpers():
     assert chunk_lines(["aaaa", "bbbb", "cc"], 9) == ["aaaa\nbbbb", "cc"]
     out = clean({"summary": ["a", " ", "b", "c", "d"], "decisions": ["x"], "todos": [{"task": "t", "owner": None}, {"task": ""}]})
     assert out == {"summary": ["a", "b", "c"], "decisions": ["x"], "todos": [{"task": "t", "owner": "", "due": ""}]}
+    out = clean({"summary": [], "decisions": ["일정: 없", "예산: 없음", "해당 없음", "장소: 강화도"], "todos": [{"task": "없음"}]})
+    assert out["decisions"] == ["장소: 강화도"] and out["todos"] == []
 
 
 def _seed(db: DB) -> int:

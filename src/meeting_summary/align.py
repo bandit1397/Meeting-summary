@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .diarize import Turn
-from .stt import Segment, Word
+from .stt import Segment
 
 
 @dataclass
@@ -16,41 +15,31 @@ class Utterance:
     text: str
 
 
-def speaker_at(start: float, end: float, turns: list[Turn]) -> int:
-    """[start, end]와 가장 많이 겹치는 화자. 겹치는 구간이 없으면 가장 가까운 화자."""
-    if not turns:
-        return 0
-    best, best_overlap = None, 0.0
-    for t in turns:
-        overlap = min(end, t.end) - max(start, t.start)
-        if overlap > best_overlap:
-            best, best_overlap = t.speaker, overlap
-    if best is not None:
-        return best
-    mid = (start + end) / 2
-    return min(turns, key=lambda t: min(abs(mid - t.start), abs(mid - t.end))).speaker
+def split_at_pauses(segments: list[Segment], pause: float = 0.6) -> list[Segment]:
+    """음성 인식 구간을 단어 사이 쉼(pause초 이상)에서 나눈다.
+    한 구간 안에서 화자가 바뀌는 경우(빠른 주고받기)는 대개 쉼이 있기 때문이다."""
+    out: list[Segment] = []
+    for seg in segments:
+        if not seg.words:
+            out.append(seg)
+            continue
+        cur = [seg.words[0]]
+        for w in seg.words[1:]:
+            if w.start - cur[-1].end >= pause:
+                out.append(Segment(cur[0].start, cur[-1].end, "".join(x.text for x in cur).strip(), cur))
+                cur = [w]
+            else:
+                cur.append(w)
+        out.append(Segment(cur[0].start, cur[-1].end, "".join(x.text for x in cur).strip(), cur))
+    return [s for s in out if s.text]
 
 
 def assign_speakers(
-    segments: list[Segment], turns: list[Turn], merge_gap: float = 1.0, max_len: float = 30.0
+    units: list[Segment], labels: list[int], merge_gap: float = 1.0, max_len: float = 30.0
 ) -> list[Utterance]:
-    """단어마다 화자를 붙이고, 화자가 바뀌는 곳에서 자르고, 같은 화자의 연속 발언은 합친다.
+    """발언 단위마다 화자를 붙이고, 같은 화자가 이어서 말한 것은 합친다.
     한 사람이 오래 말해도 읽기 좋게 max_len초 정도에서 문장 단위로 나눈다."""
-    pieces: list[Utterance] = []
-    for seg in segments:
-        current: Utterance | None = None
-        for w in seg.words or [Word(seg.start, seg.end, seg.text)]:
-            spk = speaker_at(w.start, w.end, turns)
-            if current and current.speaker == spk:
-                current.end = w.end
-                current.text += w.text
-            else:
-                if current:
-                    pieces.append(current)
-                current = Utterance(w.start, w.end, spk, w.text)
-        if current:
-            pieces.append(current)
-
+    pieces = [Utterance(u.start, u.end, labels[i] if labels else 0, u.text) for i, u in enumerate(units)]
     merged: list[Utterance] = []
     for u in pieces:
         u.text = u.text.strip()

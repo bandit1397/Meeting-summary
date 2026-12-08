@@ -23,18 +23,14 @@ class Settings:
     device: str = field(default_factory=lambda: _env("DEVICE", "auto"))
     cpu_threads: int = field(default_factory=lambda: int(_env("CPU_THREADS", str(os.cpu_count() or 4))))
 
-    # 화자 구분: sherpa-onnx (pyannote segmentation 3.0 + 화자 임베딩, ONNX, CPU, 토큰 불필요)
-    diar_segmentation_model: str = field(
-        default_factory=lambda: _env(
-            "DIAR_SEGMENTATION", "diarization/sherpa-onnx-pyannote-segmentation-3-0/model.onnx"
-        )
-    )
+    # 화자 구분: 발언 단위 화자 임베딩(sherpa-onnx, ONNX, CPU, 토큰 불필요) + 평균 연결 군집화
     diar_embedding_model: str = field(
         default_factory=lambda: _env(
             "DIAR_EMBEDDING", "diarization/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx"
         )
     )
-    diar_threshold: float = field(default_factory=lambda: float(_env("DIAR_THRESHOLD", "0.5")))
+    # 참석자 수 '자동'일 때 같은 사람으로 볼 최소 목소리 유사도 (높이면 사람을 더 잘게 나눔)
+    diar_threshold: float = field(default_factory=lambda: float(_env("DIAR_THRESHOLD", "0.4")))
 
     # 간략 요약: 로컬 Ollama. 8GB RAM에 맞는 소형 모델
     llm_model: str = field(default_factory=lambda: _env("LLM_MODEL", "qwen3:4b"))

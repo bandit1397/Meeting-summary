@@ -13,7 +13,7 @@ import queue
 import threading
 import traceback
 
-from .align import assign_speakers, default_name, fmt_time
+from .align import assign_speakers, default_name, fmt_time, split_at_pauses
 from .config import Settings
 from .db import DB
 from .summarize import Summarizer, SummaryUnavailable
@@ -93,24 +93,21 @@ class Processor:
         del stt
         gc.collect()
 
-        # 3) 화자 구분
+        # 3) 화자 구분 (발언 단위로 목소리를 비교해 묶기)
         self.db.update_meeting(mid, status="diarizing", progress=P_STT)
+        units = split_at_pauses(segments)
         num = m["num_speakers"]
-        turns = []
+        labels: list[int] = []
         if num != 1:
             from .diarize import Diarizer
 
-            diar = Diarizer(
-                self.s.model_path(self.s.diar_segmentation_model),
-                self.s.model_path(self.s.diar_embedding_model),
-                self.s.diar_threshold,
-            )
-            turns = diar.diarize(audio, num_speakers=num)
+            diar = Diarizer(self.s.model_path(self.s.diar_embedding_model), self.s.diar_threshold)
+            labels = diar.diarize(audio, units, num_speakers=num)
             del diar
         del audio
         gc.collect()
 
-        utterances = assign_speakers(segments, turns)
+        utterances = assign_speakers(units, labels)
         count = max((u.speaker for u in utterances), default=-1) + 1
         self.db.save_transcript(mid, utterances, [default_name(i) for i in range(count)])
 
