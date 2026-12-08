@@ -111,8 +111,25 @@ class DB:
 
     def utterances(self, mid: int) -> list[dict]:
         return self._q(
-            "SELECT start_s, end_s, speaker, text FROM utterances WHERE meeting_id = ? ORDER BY start_s", (mid,)
+            "SELECT id, start_s, end_s, speaker, text FROM utterances WHERE meeting_id = ? ORDER BY start_s, id", (mid,)
         )
+
+    def set_utterance_speaker(self, mid: int, uid: int, speaker: int, new_name: str) -> bool:
+        """발언 하나의 화자를 바꾼다. speaker가 기존 화자 수와 같으면 새 화자(new_name)를 추가한다."""
+        with self._lock:
+            row = self._con.execute(
+                "SELECT 1 FROM utterances WHERE id = ? AND meeting_id = ?", (uid, mid)
+            ).fetchone()
+            count = self._con.execute("SELECT COUNT(*) FROM speakers WHERE meeting_id = ?", (mid,)).fetchone()[0]
+            if not row or not 0 <= speaker <= count:
+                return False
+            if speaker == count:
+                self._con.execute(
+                    "INSERT INTO speakers (meeting_id, idx, name) VALUES (?, ?, ?)", (mid, speaker, new_name)
+                )
+            self._con.execute("UPDATE utterances SET speaker = ? WHERE id = ?", (speaker, uid))
+            self._con.commit()
+            return True
 
     def speaker_names(self, mid: int) -> dict[int, str]:
         return {r["idx"]: r["name"] for r in self._q("SELECT idx, name FROM speakers WHERE meeting_id = ?", (mid,))}

@@ -142,3 +142,27 @@ def test_api_flow(tmp_path, monkeypatch):
     assert c.get("/").status_code == 200
     assert c.delete(f"/api/meetings/{mid}").json() == {"ok": True}
     assert c.get("/api/meetings").json() == []
+
+
+def test_change_speaker_of_one_utterance(tmp_path, monkeypatch):
+    monkeypatch.setenv("MS_DATA_DIR", str(tmp_path))
+    app = create_app(Settings(), start_worker=False)
+    c = TestClient(app)
+    db = app.state.db
+    mid = _seed(db)
+    lines = c.get(f"/api/meetings/{mid}").json()["utterances"]
+    uid = lines[2]["id"]
+    assert c.put(f"/api/meetings/{mid}/utterances/{uid}", json={"speaker": 0}).json() == {"ok": True}
+    m = c.get(f"/api/meetings/{mid}").json()
+    assert [u["speaker"] for u in m["utterances"]] == [0, 1, 0]
+    assert [s["count"] for s in m["speakers"]] == [2, 1, 0]
+    # 새 화자 추가 (화자 D)
+    assert c.put(f"/api/meetings/{mid}/utterances/{uid}", json={"speaker": 3}).status_code == 200
+    m = c.get(f"/api/meetings/{mid}").json()
+    assert m["speakers"][3]["name"] == "화자 D" and m["utterances"][2]["speaker"] == 3
+    # 없는 화자 번호, 다른 회의의 발언은 거절
+    assert c.put(f"/api/meetings/{mid}/utterances/{uid}", json={"speaker": 9}).status_code == 404
+    other = _seed(db)
+    assert c.put(f"/api/meetings/{other}/utterances/{uid}", json={"speaker": 0}).status_code == 404
+    # PDF에도 바뀐 화자가 쓰임
+    assert c.get(f"/api/meetings/{mid}/pdf").status_code == 200

@@ -27,6 +27,10 @@ class Rename(BaseModel):
     names: dict[int, str]
 
 
+class SetSpeaker(BaseModel):
+    speaker: int
+
+
 def safe_filename(text: str) -> str:
     return re.sub(r'[\\/:*?"<>|\s]+', "_", text).strip("_") or "회의"
 
@@ -90,6 +94,10 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
     def get_meeting(mid: int):
         m = meeting_or_404(mid)
         names = db.speaker_names(mid)
+        utterances = db.utterances(mid)
+        counts = {i: 0 for i in names}
+        for u in utterances:
+            counts[u["speaker"]] = counts.get(u["speaker"], 0) + 1
         return {
             "id": m["id"],
             "title": m["title"],
@@ -101,15 +109,27 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
             "summary_error": m["summary_error"],
             "summary": db.summary(mid),
             "speakers": [
-                {"idx": i, "name": n, "label": default_name(i), "color": speaker_color(i)} for i, n in sorted(names.items())
+                {"idx": i, "name": n, "label": default_name(i), "color": speaker_color(i), "count": counts[i]}
+                for i, n in sorted(names.items())
             ],
-            "utterances": db.utterances(mid),
+            "utterances": utterances,
         }
 
     @app.put("/api/meetings/{mid}/speakers")
     def rename(mid: int, body: Rename):
         meeting_or_404(mid)
         db.rename_speakers(mid, body.names)
+        return {"ok": True}
+
+    @app.put("/api/meetings/{mid}/utterances/{uid}")
+    def set_speaker(mid: int, uid: int, body: SetSpeaker):
+        m = meeting_or_404(mid)
+        if m["status"] != "done":
+            raise HTTPException(409, "회의록이 완성된 뒤에 고칠 수 있습니다")
+        if body.speaker >= 26:
+            raise HTTPException(400, "화자는 26명까지입니다")
+        if not db.set_utterance_speaker(mid, uid, body.speaker, default_name(body.speaker)):
+            raise HTTPException(404, "발언이나 화자를 찾을 수 없습니다")
         return {"ok": True}
 
     @app.post("/api/meetings/{mid}/summarize")

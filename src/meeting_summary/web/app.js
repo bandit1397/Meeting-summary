@@ -21,6 +21,7 @@ api("/api/status").then((st) => {
 let current = null; // 열려 있는 회의
 let pollTimer = null;
 let tab = "t";
+const edited = new Set(); // 요약을 만든 뒤 발언 화자를 고친 회의 (요약 다시 만들기 안내)
 
 // ---------- 공통 ----------
 function el(tag, attrs = {}, ...children) {
@@ -202,7 +203,8 @@ function showResult() {
   show("result", "회의록");
   const m = current;
   $("r-title").textContent = m.title;
-  $("r-meta").textContent = `${fmtDate(m.created_at)} · ${fmtDuration(m.duration_s)} · 화자 ${m.speakers.length}명`;
+  const used = m.speakers.filter((x) => x.count > 0).length;
+  $("r-meta").textContent = `${fmtDate(m.created_at)} · ${fmtDuration(m.duration_s)} · 화자 ${used}명`;
   renderSpeakers();
   renderLines();
   renderSummary();
@@ -262,13 +264,45 @@ function renderLines() {
     $("lines").replaceChildren(el("div", { class: "card muted" }, "인식된 말소리가 없습니다."));
     return;
   }
-  $("lines").replaceChildren(...lines.map((u) => el("div", { class: "line" },
-    chip(u.speaker),
-    el("div", { class: "line-main" },
-      el("div", { class: "line-head" },
-        el("span", { class: "line-name", style: `color:${colorOf(u.speaker)}` }, nameOf(u.speaker)),
-        el("span", { class: "muted small" }, fmtTime(u.start_s))),
-      el("div", { class: "bubble" }, u.text)))));
+  $("lines").replaceChildren(
+    el("div", { class: "muted small hint" }, "화자가 틀렸으면 동그라미(A·B·C)나 이름을 눌러 바꾸세요."),
+    ...lines.map((u) => {
+      const open = () => togglePicker(u, line);
+      const line = el("div", { class: "line" },
+        el("button", { class: "chip-btn", "aria-label": `${nameOf(u.speaker)} 발언의 화자 바꾸기`, onclick: open }, chip(u.speaker)),
+        el("div", { class: "line-main" },
+          el("div", { class: "line-head" },
+            el("button", { class: "line-name", style: `color:${colorOf(u.speaker)}`, onclick: open }, `${nameOf(u.speaker)} ▾`),
+            el("span", { class: "muted small" }, fmtTime(u.start_s))),
+          el("div", { class: "bubble" }, u.text)));
+      return line;
+    }));
+}
+
+// 발언 하나의 화자 바꾸기: 말풍선 아래에 화자 목록을 펼친다
+function togglePicker(u, line) {
+  const had = line.querySelector(".picker");
+  document.querySelectorAll(".picker").forEach((x) => x.remove());
+  if (had) return;
+  const next = current.speakers.length;
+  const opt = (idx, label, extra) => el("button", {
+    class: `pick${idx === u.speaker ? " on" : ""}`, onclick: () => moveLine(u, idx) }, extra, label);
+  const picker = el("div", { class: "picker", role: "group", "aria-label": "이 발언을 말한 사람" },
+    ...current.speakers.map((s) => opt(s.idx, s.name, chip(s.idx))),
+    next < 26 ? opt(next, "새 화자", el("span", { class: "chip new" }, "+")) : null);
+  line.querySelector(".line-main").append(picker);
+}
+
+async function moveLine(u, idx) {
+  if (idx === u.speaker) { document.querySelectorAll(".picker").forEach((x) => x.remove()); return; }
+  try {
+    await api(`/api/meetings/${current.id}/utterances/${u.id}`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ speaker: idx }),
+    });
+    current = await api(`/api/meetings/${current.id}`);
+    if (current.summary) edited.add(current.id);
+    showResult();
+  } catch (e) { alert(`화자를 바꾸지 못했습니다: ${e.message}`); }
 }
 
 function sumCard(title, items) {
@@ -288,7 +322,11 @@ function renderSummary() {
   }
   const item = (t) => el("div", { class: "sum-item" }, `· ${t}`);
   const none = (t) => el("div", { class: "sum-item muted" }, t);
+  const stale = edited.has(current.id)
+    ? el("div", { class: "card notice" }, "발언의 화자를 고쳤습니다. 아래 '요약 다시 만들기'를 누르면 고친 내용으로 요약합니다.")
+    : null;
   pane.replaceChildren(
+    ...(stale ? [stale] : []),
     sumCard("3줄 요약", s.summary.length ? s.summary.map(item) : [none("요약할 내용이 없습니다")]),
     sumCard("결정 사항", s.decisions.length ? s.decisions.map(item) : [none("확정된 결정 사항이 없습니다")]),
     sumCard("할 일", s.todos.length
@@ -302,6 +340,7 @@ function renderSummary() {
 async function resummarize() {
   try {
     await api(`/api/meetings/${current.id}/summarize`, { method: "POST" });
+    edited.delete(current.id);
     tab = "s";
     route();
   } catch (e) { alert(e.message); }

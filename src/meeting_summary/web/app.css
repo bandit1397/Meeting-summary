@@ -81,7 +81,15 @@ button { cursor: pointer; }
 .line { display: flex; gap: 10px; align-items: flex-start; }
 .line-main { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 0; }
 .line-head { display: flex; gap: 8px; align-items: baseline; }
-.line-name { font-size: 13px; font-weight: 700; }
+.line-name { font-size: 13px; font-weight: 700; border: 0; background: transparent; padding: 6px 4px 6px 0; margin: -6px 0; font-family: inherit; }
+.chip-btn { border: 0; background: transparent; padding: 0; border-radius: 50%; }
+.hint { padding: 0 2px; }
+.picker { display: flex; flex-wrap: wrap; gap: 6px; background: var(--card); border: 1px solid var(--field); border-radius: 12px; padding: 8px; }
+.pick { display: flex; align-items: center; gap: 6px; min-height: 44px; border: 1px solid var(--line); border-radius: 22px; background: var(--card); padding: 4px 12px 4px 6px; font-size: 14px; font-family: inherit; }
+.pick .chip { width: 28px; height: 28px; font-size: 12px; }
+.pick.on { border-color: var(--accent); background: var(--accent-bg); font-weight: 700; }
+.chip.new { color: var(--muted); background: var(--line2); }
+.notice { background: var(--accent-bg); color: var(--ink); font-size: 14px; line-height: 1.5; }
 .bubble { font-size: 15px; line-height: 1.55; background: var(--card); border-radius: 4px 12px 12px 12px; padding: 10px 12px; overflow-wrap: anywhere; }
 .sum-card { padding: 16px; gap: 8px; }
 .sum-title { font-size: 13px; font-weight: 700; color: var(--accent); }
