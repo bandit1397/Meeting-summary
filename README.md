@@ -41,15 +41,20 @@ PC의 Tailscale 주소는 `tailscale ip -4` 명령으로 확인할 수 있습니
 | Python 3.12 | 설치됨 (`py -3.12`) |
 | 음성 인식 모델 | `D:\huggingface`에 이미 있음 (large-v3-turbo) |
 | 화자 구분 모델 | `D:\models\diarization`에 이미 있음 |
-| 요약 (선택) | [Ollama](https://ollama.com/download) 설치 → 아래 참고 |
+| 요약 | Ollama가 `D:\Ollama`에, `qwen3:4b` 모델이 `D:\ollama\models`에 설치됨 |
 
 Ollama를 설치하지 않아도 녹취록과 PDF는 만들어집니다. 요약만 빠집니다.
-C: 드라이브 공간이 부족하므로 요약 모델은 D:에 받도록 설정합니다.
+다른 PC에 설치할 때는 C: 공간이 부족할 수 있으니 D:로 설치합니다. 설치 파일이 약 2GB입니다.
 
 ```powershell
-setx OLLAMA_MODELS D:\ollama\models   # 설정 후 Ollama를 다시 시작
-ollama pull qwen3:4b
+setx OLLAMA_MODELS D:\ollama\models
+OllamaSetup.exe /DIR=D:\Ollama
+D:\Ollama\ollama.exe pull qwen3:4b
 ```
+
+Ollama는 PC를 켜면 자동으로 실행되고 작업 표시줄에 아이콘이 생깁니다. 요약할 때 GTX 1050을 자동으로 조금(약 0.8GB) 함께 씁니다.
+그래서 녹취록을 읽는 단계가 CPU만 쓸 때보다 약 9배 빠릅니다. 음성 인식과 화자 구분은 CPU만 씁니다.
+실측 결과, 1분짜리 대화 요약에 모델을 불러온 상태에서 약 50~75초 걸리고, 처음 불러올 때는 약 60초가 더 듭니다.
 
 요약 모델 없이 만든 회의는 결과 화면의 **요약 만들기** 버튼으로 나중에 요약할 수 있습니다.
 
