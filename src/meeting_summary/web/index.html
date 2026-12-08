@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#FFFFFF">
+<title>AI 회의록</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="app">
+  <header class="bar">
+    <button id="back" class="icon-btn" aria-label="뒤로" hidden>
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+    </button>
+    <h1 id="header-title">AI 회의록</h1>
+  </header>
+
+  <!-- 1. 파일 선택 -->
+  <main id="view-upload" class="view scroll" hidden>
+    <section class="card">
+      <h2 class="card-title">녹음 파일</h2>
+      <label class="drop" for="file">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#2B50D6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3"/><path d="M7 8l5-5 5 5"/><path d="M5 21h14"/></svg>
+        <span class="drop-main">휴대폰에서 녹음 파일 선택</span>
+        <span class="drop-sub">M4A · MP3 · WAV · FLAC</span>
+      </label>
+      <input id="file" type="file" accept="audio/*,.m4a,.mp3,.wav,.flac,.aac,.ogg,.opus,.amr,.3gp,.mp4" hidden>
+      <div id="picked" class="picked" hidden>
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#2B50D6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v4"/></svg>
+        <div class="picked-text"><span id="picked-name"></span><span id="picked-meta" class="muted small"></span></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <label class="field">회의 제목
+        <input id="title" type="text" placeholder="예: 주간 업무 회의" maxlength="80">
+      </label>
+      <div class="field">
+        <span>참석자 수 (화자 수)</span>
+        <div id="counts" class="pills" role="group" aria-label="참석자 수">
+          <button type="button" data-n="0" class="on">자동</button>
+          <button type="button" data-n="2">2명</button>
+          <button type="button" data-n="3">3명</button>
+          <button type="button" data-n="4">4명</button>
+          <button type="button" data-n="5">5명</button>
+        </div>
+        <span class="muted small">알면 지정하는 편이 화자 구분이 더 정확합니다</span>
+      </div>
+      <div class="row-between"><span class="muted">언어</span><span class="strong">한국어</span></div>
+    </section>
+
+    <button id="start" class="primary" disabled>회의록 만들기</button>
+    <div id="upload-progress" class="muted small center" hidden></div>
+    <p class="note">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+      내 PC에서만 분석 · 외부 서버로 전송하지 않음
+    </p>
+
+    <section class="recent">
+      <h2 class="recent-title">최근 회의록</h2>
+      <div id="recent-list"></div>
+    </section>
+  </main>
+
+  <!-- 2. 분석 중 -->
+  <main id="view-processing" class="view scroll pad-lg" hidden>
+    <div class="stack-6">
+      <div class="big">회의록을 만들고 있어요</div>
+      <div id="eta" class="muted"></div>
+    </div>
+    <div class="track"><div id="bar" class="bar-fill"></div></div>
+    <ol id="steps" class="card steps"></ol>
+    <p class="muted small center">이 화면을 닫아도 PC에서 계속 처리합니다.<br>나중에 '최근 회의록'에서 열어 보세요.</p>
+    <div id="proc-error" class="error" hidden></div>
+  </main>
+
+  <!-- 3. 결과 -->
+  <section id="view-result" class="view" hidden>
+    <div class="result-head">
+      <div>
+        <div id="r-title" class="r-title"></div>
+        <div id="r-meta" class="muted small"></div>
+      </div>
+      <div class="tabs" role="tablist">
+        <button id="tab-t" role="tab" aria-selected="true">전체 녹취록</button>
+        <button id="tab-s" role="tab" aria-selected="false">간략 요약</button>
+      </div>
+    </div>
+    <div class="scroll body">
+      <div id="pane-t">
+        <section class="card" id="rename-card">
+          <h2 class="card-sub">화자 이름 바꾸기 — 바꾸면 녹취록·요약·PDF에 모두 반영</h2>
+          <div id="speakers"></div>
+        </section>
+        <div id="lines"></div>
+        <button id="delete" class="text-btn danger">이 회의록 삭제</button>
+      </div>
+      <div id="pane-s" hidden></div>
+    </div>
+    <div class="bottom">
+      <button id="to-pdf" class="primary">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/><path d="M12 12v6"/><path d="M9 15l3 3 3-3"/></svg>
+        PDF로 저장
+      </button>
+    </div>
+  </section>
+
+  <!-- 4. PDF 저장 -->
+  <main id="view-pdf" class="view scroll" hidden>
+    <div class="paper">
+      <div class="paper-title">회의록</div>
+      <div id="p-sub" class="paper-sub"></div>
+      <div class="paper-rule"></div>
+      <div id="p-sections"></div>
+    </div>
+    <section class="card list">
+      <h2 class="card-sub">PDF에 넣을 내용</h2>
+      <label class="check"><input type="checkbox" id="o-summary" checked> 간략 요약</label>
+      <label class="check"><input type="checkbox" id="o-decisions" checked> 결정 사항 · 할 일</label>
+      <label class="check"><input type="checkbox" id="o-transcript" checked> 전체 녹취록 (화자별)</label>
+    </section>
+    <a id="download" class="primary" href="#">PDF 다운로드</a>
+    <div id="p-filename" class="muted small center"></div>
+  </main>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>

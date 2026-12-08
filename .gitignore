@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+
+# 녹음·회의록 데이터는 절대 올리지 않음
+/data/
+*.wav
+*.mp3
+*.m4a
+*.flac
+*.opus
+*.db
+*.sqlite
+*.pdf
+
+# 모델·캐시
+models/
+.cache/
+
+# 환경·비밀
+.env
+.env.*
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.claude/settings.local.json

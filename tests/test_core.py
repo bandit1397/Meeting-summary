@@ -1,0 +1,106 @@
+import json
+
+from fastapi.testclient import TestClient
+
+from meeting_summary.align import Utterance, assign_speakers, default_name, fmt_duration, fmt_time
+from meeting_summary.config import Settings
+from meeting_summary.db import DB
+from meeting_summary.diarize import Turn, drop_minor_speakers, relabel
+from meeting_summary.pdf import build_pdf
+from meeting_summary.server import create_app
+from meeting_summary.stt import Segment, Word
+from meeting_summary.summarize import chunk_lines, clean
+
+
+def test_assign_speakers_splits_on_speaker_change_and_merges():
+    seg = Segment(0, 4, "안녕하세요 반갑습니다", [Word(0, 1, " 안녕하세요"), Word(2, 3, " 반갑습니다")])
+    seg2 = Segment(3.2, 4, "네", [Word(3.2, 4, " 네")])
+    turns = [Turn(0, 1.5, 0), Turn(1.5, 3.1, 1), Turn(3.1, 5, 1)]
+    out = assign_speakers([seg, seg2], turns)
+    assert [(u.speaker, u.text) for u in out] == [(0, "안녕하세요"), (1, "반갑습니다 네")]
+
+
+def test_long_monologue_is_split():
+    segs = [Segment(i * 10, i * 10 + 9, f"문장{i}") for i in range(6)]
+    out = assign_speakers(segs, [])
+    assert len(out) == 2 and out[0].text == "문장0 문장1 문장2"
+
+
+def test_no_turns_means_single_speaker():
+    out = assign_speakers([Segment(0, 1, "하나")], [])
+    assert out[0].speaker == 0
+
+
+def test_relabel_and_minor_speakers():
+    turns = [(0, 5, 7), (5, 5.5, 3), (5.5, 10, 2)]
+    fixed = drop_minor_speakers(turns)
+    assert {s for _, _, s in fixed} == {7, 2}
+    assert [t.speaker for t in relabel(fixed)] == [0, 0, 1]
+
+
+def test_formatting():
+    assert default_name(0) == "화자 A" and default_name(2) == "화자 C"
+    assert fmt_time(75) == "01:15" and fmt_time(3725) == "1:02:05"
+    assert fmt_duration(74) == "1분 14초" and fmt_duration(3720) == "1시간 2분"
+
+
+def test_summary_helpers():
+    assert chunk_lines(["aaaa", "bbbb", "cc"], 9) == ["aaaa\nbbbb", "cc"]
+    out = clean({"summary": ["a", " ", "b", "c", "d"], "decisions": ["x"], "todos": [{"task": "t", "owner": None}, {"task": ""}]})
+    assert out == {"summary": ["a", "b", "c"], "decisions": ["x"], "todos": [{"task": "t", "owner": "", "due": ""}]}
+
+
+def _seed(db: DB) -> int:
+    mid = db.create_meeting("여행 회의", "x.m4a", None)
+    db.save_transcript(
+        mid,
+        [Utterance(0, 3, 0, "12월 중순 어떨까요?"), Utterance(3, 6, 1, "숙소는 제가 알아볼게요."), Utterance(6, 9, 2, "좋아요.")],
+        ["화자 A", "화자 B", "화자 C"],
+    )
+    summary = {"summary": ["화자 B가 숙소, 화자 A가 일정"], "decisions": [], "todos": [{"task": "숙소", "owner": "화자 B", "due": ""}]}
+    db.update_meeting(mid, status="done", progress=1.0, duration_s=9, summary_json=json.dumps(summary, ensure_ascii=False))
+    return mid
+
+
+def test_rename_updates_summary_including_swap(tmp_path):
+    db = DB(tmp_path / "t.db")
+    mid = _seed(db)
+    db.rename_speakers(mid, {0: "화자 B", 1: "김 대리"})  # A↔B 이름이 섞이지 않아야 함
+    assert db.speaker_names(mid) == {0: "화자 B", 1: "김 대리", 2: "화자 C"}
+    s = db.summary(mid)
+    assert s["summary"] == ["김 대리가 숙소, 화자 B가 일정"]
+    assert s["todos"][0]["owner"] == "김 대리"
+
+
+def test_pdf_builds_with_korean(tmp_path):
+    db = DB(tmp_path / "t.db")
+    mid = _seed(db)
+    s = Settings()
+    data = build_pdf(db.get_meeting(mid), db.utterances(mid), db.speaker_names(mid), db.summary(mid), s.font_regular, s.font_bold)
+    assert data[:4] == b"%PDF" and len(data) > 5000
+    data2 = build_pdf(db.get_meeting(mid), [], {}, None, s.font_regular, s.font_bold, include_decisions=False)
+    assert data2[:4] == b"%PDF"
+
+
+def test_api_flow(tmp_path, monkeypatch):
+    monkeypatch.setenv("MS_DATA_DIR", str(tmp_path))
+    app = create_app(Settings(), start_worker=False)
+    c = TestClient(app)
+    assert c.post("/api/meetings", files={"file": ("a.txt", b"x")}).status_code == 400
+    r = c.post("/api/meetings", files={"file": ("rec.m4a", b"fake")}, data={"title": "주간 회의", "num_speakers": "3"})
+    mid = r.json()["id"]
+    m = c.get(f"/api/meetings/{mid}").json()
+    assert m["title"] == "주간 회의" and m["status"] == "queued"
+    assert c.get(f"/api/meetings/{mid}/pdf").status_code == 409
+
+    db = app.state.db
+    db.save_transcript(mid, [Utterance(0, 2, 0, "안녕하세요")], ["화자 A"])
+    db.update_meeting(mid, status="done", progress=1.0, duration_s=2)
+    assert c.put(f"/api/meetings/{mid}/speakers", json={"names": {"0": "박 주임"}}).json() == {"ok": True}
+    assert c.get(f"/api/meetings/{mid}").json()["speakers"][0]["name"] == "박 주임"
+    r = c.get(f"/api/meetings/{mid}/pdf?transcript=true&summary=false")
+    assert r.status_code == 200 and r.content[:4] == b"%PDF"
+    assert "filename*=UTF-8''" in r.headers["content-disposition"]
+    assert c.get("/").status_code == 200
+    assert c.delete(f"/api/meetings/{mid}").json() == {"ok": True}
+    assert c.get("/api/meetings").json() == []
