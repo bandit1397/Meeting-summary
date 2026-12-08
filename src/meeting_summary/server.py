@@ -57,8 +57,11 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
     @app.get("/api/status")
     def status():
         summarizer = proc.summarizer if proc else None
+        from .stt import resolve_device
+
         return {
             "stt_model": s.stt_model,
+            "stt_device": resolve_device(s.device),
             "llm_model": s.llm_model,
             "summary_ready": bool(summarizer and summarizer.available()),
         }

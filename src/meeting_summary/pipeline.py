@@ -82,7 +82,8 @@ class Processor:
         duration = len(audio) / SAMPLE_RATE
         self.db.update_meeting(mid, status="transcribing", progress=P_CONVERT, duration_s=duration)
 
-        # 2) 음성 → 텍스트
+        # 2) 음성 → 텍스트 (앞선 요약 모델이 그래픽카드 메모리를 쓰고 있으면 먼저 내린다)
+        self.summarizer.unload()
         stt = WhisperSTT(self.s.stt_model, device=self.s.device, cpu_threads=self.s.cpu_threads)
         segments = stt.transcribe(
             audio,

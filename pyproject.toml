@@ -13,6 +13,9 @@ dependencies = [
     "uvicorn>=0.29",
     "python-multipart>=0.0.9",
     "fpdf2>=2.7",
+    # 음성 인식을 그래픽카드(NVIDIA)로 처리하기 위한 CUDA 라이브러리. 없으면 CPU로 처리됨
+    "nvidia-cublas-cu12==12.9.2.10; sys_platform == 'win32'",
+    "nvidia-cudnn-cu12==9.29.0.40; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]

@@ -122,6 +122,15 @@ class Summarizer:
             return False
         return self.model in names or f"{self.model}:latest" in names
 
+    def unload(self) -> None:
+        """요약 모델을 메모리(그래픽카드 포함)에서 내린다. 음성 인식에 그래픽카드 메모리를 비워 주기 위함."""
+        body = json.dumps({"model": self.model, "keep_alive": 0}).encode()
+        req = urllib.request.Request(f"{self.url}/api/generate", data=body, headers={"Content-Type": "application/json"})
+        try:
+            urllib.request.urlopen(req, timeout=10).read()
+        except (urllib.error.URLError, OSError):
+            pass
+
     def _ask(self, prompt: str) -> dict:
         body = json.dumps(
             {

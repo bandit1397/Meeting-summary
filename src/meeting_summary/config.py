@@ -17,10 +17,10 @@ class Settings:
     models_dir: Path = field(default_factory=lambda: Path(_env("MODELS_DIR", r"D:\models")))
     language: str = field(default_factory=lambda: _env("LANGUAGE", "ko"))
 
-    # 음성 인식: CPU 전용. large-v3-turbo는 이 PC(i5-7400)에서 실측 RTF 0.83 (1시간 녹음 ≈ 50분).
-    # 더 정확하지만 훨씬 느린 모델: MS_STT_MODEL=large-v3
+    # 음성 인식 장치: auto = 그래픽카드가 있으면 사용, 실패하면 CPU (cpu로 고정하려면 MS_DEVICE=cpu)
+    # 이 PC 실측 large-v3-turbo: GTX 1050 RTF 0.13 (1시간 ≈ 8분) / CPU RTF 0.85 (1시간 ≈ 50분)
     stt_model: str = field(default_factory=lambda: _env("STT_MODEL", "large-v3-turbo"))
-    device: str = field(default_factory=lambda: _env("DEVICE", "cpu"))
+    device: str = field(default_factory=lambda: _env("DEVICE", "auto"))
     cpu_threads: int = field(default_factory=lambda: int(_env("CPU_THREADS", str(os.cpu_count() or 4))))
 
     # 화자 구분: sherpa-onnx (pyannote segmentation 3.0 + 화자 임베딩, ONNX, CPU, 토큰 불필요)

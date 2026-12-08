@@ -38,6 +38,23 @@ def test_relabel_and_minor_speakers():
     assert [t.speaker for t in relabel(fixed)] == [0, 0, 1]
 
 
+def test_stt_falls_back_to_cpu_when_gpu_fails(monkeypatch):
+    from meeting_summary import stt
+
+    loaded = []
+
+    def fake_load(self, device):
+        if device == "cuda":
+            raise RuntimeError("CUDA out of memory")
+        loaded.append(device)
+        self.compute_type = "int8"
+        self._model = object()
+
+    monkeypatch.setattr(stt.WhisperSTT, "_load", fake_load)
+    m = stt.WhisperSTT("large-v3-turbo", device="cuda")
+    assert m.device == "cpu" and loaded == ["cpu"]
+
+
 def test_formatting():
     assert default_name(0) == "화자 A" and default_name(2) == "화자 C"
     assert fmt_time(75) == "01:15" and fmt_time(3725) == "1:02:05"

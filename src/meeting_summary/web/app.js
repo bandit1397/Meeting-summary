@@ -9,9 +9,15 @@ const STEPS = [
   ["diarizing", "화자 구분", "목소리로 A / B / C 분리"],
   ["summarizing", "간략 요약 작성", "로컬 AI (Ollama)"],
 ];
-const RTF = 1.4; // 이 PC(i5-7400, CPU) 실측: 음성 인식 0.85 + 화자 구분 ~0.45 + 요약 (처리시간 ÷ 녹음길이)
+// 처리시간 ÷ 녹음길이 추정 (이 PC 실측): 음성 인식 GPU 0.13 / CPU 0.85 + 화자 구분 ~0.45 + 요약 ~0.15
+let RTF = 0.75;
 
 let numSpeakers = 0;
+api("/api/status").then((st) => {
+  const gpu = st.stt_device === "cuda";
+  RTF = gpu ? 0.75 : 1.45;
+  STEPS[1][2] = `Whisper large-v3-turbo · ${gpu ? "그래픽카드" : "CPU"}`;
+}).catch(() => {});
 let current = null; // 열려 있는 회의
 let pollTimer = null;
 let tab = "t";
