@@ -163,6 +163,13 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
             raise HTTPException(400, "내용이 비어 있거나 발언·화자를 찾을 수 없습니다")
         return {"ok": True}
 
+    @app.delete("/api/meetings/{mid}/utterances/{uid}")
+    def delete_utterance(mid: int, uid: int):
+        editable(mid)
+        if not db.delete_utterance(mid, uid):
+            raise HTTPException(404, "발언을 찾을 수 없습니다")
+        return {"ok": True}
+
     @app.post("/api/meetings/{mid}/utterances/{uid}/split")
     def split(mid: int, uid: int, body: Split):
         editable(mid)

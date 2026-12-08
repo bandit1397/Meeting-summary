@@ -228,6 +228,12 @@ class DB:
             self._con.commit()
             return True
 
+    def delete_utterance(self, mid: int, uid: int) -> bool:
+        with self._lock:
+            cur = self._con.execute("DELETE FROM utterances WHERE id = ? AND meeting_id = ?", (uid, mid))
+            self._con.commit()
+            return cur.rowcount > 0
+
     def merge_with_previous(self, mid: int, uid: int) -> bool:
         """발언을 바로 앞 발언에 합친다 (같은 화자일 때만)."""
         with self._lock:

@@ -244,3 +244,17 @@ def test_old_db_gets_order_column(tmp_path):
     con.commit(); con.close()
     db = DB(path)
     assert [u["text"] for u in db.utterances(1)] == ["첫째", "둘째"]
+
+
+def test_delete_utterance(tmp_path, monkeypatch):
+    monkeypatch.setenv("MS_DATA_DIR", str(tmp_path))
+    app = create_app(Settings(), start_worker=False)
+    c = TestClient(app)
+    db = app.state.db
+    mid = _seed(db)
+    other = _seed(db)
+    u = c.get(f"/api/meetings/{mid}").json()["utterances"]
+    assert c.delete(f"/api/meetings/{other}/utterances/{u[1]['id']}").status_code == 404  # 다른 회의의 발언
+    assert c.delete(f"/api/meetings/{mid}/utterances/{u[1]['id']}").json() == {"ok": True}
+    assert [x["text"] for x in c.get(f"/api/meetings/{mid}").json()["utterances"]] == ["12월 중순 어떨까요?", "좋아요."]
+    assert c.delete(f"/api/meetings/{mid}/utterances/{u[1]['id']}").status_code == 404

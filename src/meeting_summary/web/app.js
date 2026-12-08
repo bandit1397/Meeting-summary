@@ -303,7 +303,8 @@ function togglePicker(u, line) {
       el("button", { class: "secondary", onclick: () => startInsert(u, picker) }, "＋ 아래에 말 추가"),
       u.text.includes(" ") ? el("button", { class: "secondary", onclick: () => startSplit(u, line, picker) }, "✂ 말풍선 나누기") : null,
       prev && prev.speaker === u.speaker
-        ? el("button", { class: "secondary", onclick: () => mergeLine(u) }, "위 말풍선과 합치기") : null));
+        ? el("button", { class: "secondary", onclick: () => mergeLine(u) }, "위 말풍선과 합치기") : null,
+      el("button", { class: "secondary danger", onclick: () => deleteLine(u) }, "🗑 말풍선 삭제")));
   line.querySelector(".line-main").append(picker);
 }
 
@@ -383,6 +384,14 @@ async function edit(path, body, method = "PUT") {
 async function doSplit(u, cut) {
   const at = u.text.split(" ").slice(0, cut).join(" ").length + 1; // 나눌 띄어쓰기 바로 뒤 글자 위치
   try { await edit(`/utterances/${u.id}/split`, { at }, "POST"); } catch (e) { alert(`나누지 못했습니다: ${e.message}`); }
+}
+
+async function deleteLine(u) {
+  const preview = u.text.length > 40 ? `${u.text.slice(0, 40)}…` : u.text;
+  if (!confirm(`이 말풍선을 삭제할까요? 되돌릴 수 없습니다.
+
+${nameOf(u.speaker)}: ${preview}`)) return;
+  try { await edit(`/utterances/${u.id}`, undefined, "DELETE"); } catch (e) { alert(`삭제하지 못했습니다: ${e.message}`); }
 }
 
 async function mergeLine(u) {
